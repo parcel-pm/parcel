@@ -1168,6 +1168,47 @@ describe("Popup script", { concurrency: false }, () => {
         assert.match(globalThis.document.querySelector("p.error")?.textContent || "", /has not responded yet/i);
     });
 
+    test("startup host-init errors survive repeated tab and ready failures", async () => {
+        document.querySelectorAll("p.error").forEach((el) => el.remove());
+        const startupDom = new JSDOM(document.documentElement.outerHTML, { url: "http://localhost/", pretendToBeVisual: true });
+        globalThis.window = startupDom.window;
+        globalThis.document = startupDom.window.document;
+        globalThis.Event = startupDom.window.Event;
+        globalThis.CustomEvent = startupDom.window.CustomEvent;
+        globalThis.MouseEvent = startupDom.window.MouseEvent;
+        globalThis.HTMLElement = startupDom.window.HTMLElement;
+        globalThis.customElements = startupDom.window.customElements;
+        globalThis.location = startupDom.window.location;
+        startupDom.window.close = () => {};
+        startupDom.window.Element.prototype.scrollIntoView = function () {};
+
+        const startupMock = createChromeMock({ baseUrl: "file://" + process.cwd() + "/src/" });
+        startupMock.installChrome();
+        startupMock.installBrowserPolyfills();
+        startupMock.setCurrentTab({ id: 42, url: "https://example.com/login", cookieStoreId: undefined });
+        chrome.runtime.onConnect.addListener((receiver) => {
+            if (receiver.name !== "popup") return;
+            receiver.onMessage.addListener((msg) => {
+                if (["config", "scope", "match"].includes(msg?.action)) {
+                    receiver.postMessage({ action: "error", error: "Host hash mismatch", category: "host-init" });
+                }
+            });
+        });
+        const tabsConnect = chrome.tabs.connect.bind(chrome.tabs);
+        chrome.tabs.connect = (tabId, info = {}) => {
+            const caller = tabsConnect(tabId, info);
+            const pair = startupMock.findTabPort(tabId, info.frameId ?? 0);
+            pair?.onMessage.addListener((msg) => {
+                if (msg?.action === "ready") pair.postMessage({ action: "error", error: "Configuration unavailable" });
+            });
+            return caller;
+        };
+
+        await import("../src/js/popup.js?startup-host-init-errors");
+        await new Promise((resolve) => setTimeout(resolve, 1900));
+        assert.strictEqual(globalThis.document.querySelector("p.error")?.textContent, "Host hash mismatch");
+    });
+
     test("fill before the origin handshake carries the tab URL origin (F68M)", async () => {
         // Content script never answers "ready"; the fill must still carry an origin (F68M).
         const noHsDom = new JSDOM(document.documentElement.outerHTML, { url: "http://localhost/", pretendToBeVisual: true });

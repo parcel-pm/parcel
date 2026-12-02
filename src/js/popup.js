@@ -233,7 +233,21 @@
             : await connectToTab(resyncTabPort);
 
     let suppressErrors = false;
+    let bootstrapVersionValue = null;
     const port = chrome.runtime.connect({ name: "popup" });
+    // Handle errors before startup requests; config, scope, and match can fail while the rest of the popup is still initialising.
+    port.onMessage.addListener((msg) => {
+        if (msg.action === "error") {
+            if (suppressErrors) return;
+            showError(msg.error, Object.prototype.hasOwnProperty.call(msg, "category") ? msg.category : null);
+        } else if (msg.action === "clear-errors") {
+            const selector = Object.prototype.hasOwnProperty.call(msg, "category") ? `p.error.error-category-${msg.category}` : "p.error";
+            document.querySelectorAll(selector).forEach((el) => {
+                if (el._errorTimer) clearTimeout(el._errorTimer);
+                el.remove();
+            });
+        }
+    });
     port.postMessage({ action: "auth", token, tab, mode });
 
     // parcel config from the native host
@@ -750,7 +764,6 @@
     });
 
     // display extension & bootstrap versions once the (possibly late) status resolves
-    let bootstrapVersionValue = null;
     bootstrapVersion.then((version) => {
         bootstrapVersionValue = version;
         if (version != null) {
@@ -1103,15 +1116,6 @@
             }
         } else if (msg.action === "http-auth-done") {
             tabPort.postMessage({ action: "close-popup" });
-        } else if (msg.action === "error") {
-            if (suppressErrors) return;
-            showError(msg.error, Object.prototype.hasOwnProperty.call(msg, "category") ? msg.category : null);
-        } else if (msg.action === "clear-errors") {
-            const selector = Object.prototype.hasOwnProperty.call(msg, "category") ? `p.error.error-category-${msg.category}` : "p.error";
-            document.querySelectorAll(selector).forEach((el) => {
-                if (el._errorTimer) clearTimeout(el._errorTimer);
-                el.remove();
-            });
         }
     });
 
