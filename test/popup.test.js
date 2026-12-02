@@ -1076,6 +1076,20 @@ describe("Popup script", { concurrency: false }, () => {
         popupReceiver.postMessage({ action: "clear-errors", category: "host-init" });
         await settleAsync();
         assert.strictEqual(document.querySelector("p.error"), null, "category clearing cancels the deferred error");
+        assert.strictEqual(document.querySelector("#status-text").textContent, "Idle", "clearing the final error resets the status");
+    });
+
+    test("ordinary error expiry resets the status", async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        portReceivers["broadcast"].postMessage({ action: "error", error: "Temporary page error" });
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        assert.strictEqual(document.querySelector("p.error")?.textContent, "Temporary page error");
+        assert.strictEqual(document.querySelector("#status-text").textContent, "Error");
+
+        t.mock.timers.tick(5000);
+        assert.strictEqual(document.querySelector("p.error"), null);
+        assert.strictEqual(document.querySelector("#status-text").textContent, "Idle");
+        t.mock.timers.reset();
     });
 
     test("stashed host-init errors retain their category without priority or persistence", async () => {

@@ -254,6 +254,7 @@
                 deferredError = null;
                 showError(next.message, next.category, next.timeout, next.prioritizeHostInit);
             }
+            if (!document.querySelector("p.error") && document.querySelector("#status-text").textContent === "Error") setStatus("Idle");
         }
     });
     port.postMessage({ action: "auth", token, tab, mode });
@@ -830,6 +831,7 @@
             p._errorTimer = setTimeout(() => {
                 delete p._errorTimer;
                 p.remove();
+                if (!document.querySelector("p.error") && document.querySelector("#status-text").textContent === "Error") setStatus("Idle");
             }, timeout);
         }
     }
