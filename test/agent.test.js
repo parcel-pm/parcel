@@ -2338,9 +2338,16 @@ describe("Agent initialisation failures", () => {
             if (msg.action === "configure") return { modified: 1, passdir: "/home/test/.password-store" };
         });
         stubInitAssets(scopedMock);
+        const popup = scopedMock.chrome.runtime.connect({ name: "popup" });
+        await settleAsync();
+        popup.postMessage({ action: "auth", token: "broadcast", tab: { id: 1 } });
+        const errPromise = nextMessage(popup, "error");
+        popup.postMessage({ action: "match", url: "https://example.com" });
         scopedAgent.dispatchEvent(new CustomEvent("parcel::native::bootstrap"));
         const ev = await once(scopedAgent, "initFailed");
         assert.ok(ev.detail?.includes("Invalid configuration"), "initFailed fired with config error");
+        const err = await errPromise;
+        assert.strictEqual(err.category, "host-init");
     });
 
     test("broadcast init error propagates to popup after disconnect", async () => {
@@ -2370,6 +2377,7 @@ describe("Agent initialisation failures", () => {
             err.error?.includes("parcelrc file must have permissions 0600"),
             "popup receives the parcelrc error, not a generic disconnect message",
         );
+        assert.strictEqual(err.category, "host-init");
     });
 
     test("keepalive: onMessage listener registered for content-script pings", async () => {

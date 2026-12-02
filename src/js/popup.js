@@ -717,19 +717,7 @@
         } else if (msg?.action === "clear-status") {
             setStatus("Idle");
         } else if (msg?.action === "error") {
-            setStatus("Error");
-            const p = document.createElement("p");
-            p.classList.add("error");
-            p.textContent = msg.error;
-            document.querySelectorAll("p.error").forEach((el) => {
-                if (el._errorTimer) clearTimeout(el._errorTimer);
-                el.remove();
-            });
-            document.body.insertAdjacentElement("afterbegin", p);
-            p._errorTimer = setTimeout(() => {
-                delete p._errorTimer;
-                p.remove();
-            }, 5000);
+            showError(msg.error, null, 5000);
         } else if (msg?.action === "origin") {
             // URL-scope features for the serving frame, relayed by integration.js
             if (Array.isArray(msg.features)) {
@@ -793,9 +781,11 @@
      * @since 1.0.7
      * @param {string} message - The error message to display.
      * @param {string} [category=null] - Optional category class for targeted clearing.
+     * @param {number} [timeout=10000] - Milliseconds before ordinary errors expire.
      * @returns {void}
      */
-    function showError(message, category = null) {
+    function showError(message, category = null, timeout = 10000) {
+        if (category !== "host-init" && document.querySelector("p.error.error-category-host-init")) return;
         setStatus("Error");
         document.querySelectorAll("p.error").forEach((el) => {
             if (el._errorTimer) clearTimeout(el._errorTimer);
@@ -808,10 +798,12 @@
         document.body.insertAdjacentElement("afterbegin", p);
         document.getElementById("modal-shade").classList.add("hidden");
         p.scrollIntoView({ behavior: "instant", block: "nearest" });
-        p._errorTimer = setTimeout(() => {
-            delete p._errorTimer;
-            p.remove();
-        }, 10000);
+        if (category !== "host-init") {
+            p._errorTimer = setTimeout(() => {
+                delete p._errorTimer;
+                p.remove();
+            }, timeout);
+        }
     }
 
     /**

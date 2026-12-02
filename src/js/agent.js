@@ -122,6 +122,7 @@ export class Agent extends EventTarget {
         this.#transport = new NativeTransport({
             onError: (message) => {
                 this.#initError = new Error(message);
+                this.#initError.category = "host-init";
                 console.error(this.#initError);
                 this.dispatchEvent(new CustomEvent("initFailed", { detail: message }));
             },
@@ -173,6 +174,7 @@ export class Agent extends EventTarget {
             this.#initRetries = 0;
             this.dispatchEvent(new CustomEvent("ready"));
         } catch (err) {
+            err.category = "host-init";
             this.#initError = err;
             console.error(`Agent initialisation failed: ${err.message}`);
             this.dispatchEvent(new CustomEvent("initFailed", { detail: err.message }));
@@ -223,7 +225,9 @@ export class Agent extends EventTarget {
             };
             const timer = setTimeout(() => {
                 cleanup();
-                reject(new Error("Native host initialisation timed out"));
+                const err = new Error("Native host initialisation timed out");
+                err.category = "host-init";
+                reject(err);
             }, timeout);
             const onReady = () => {
                 cleanup();
@@ -231,7 +235,9 @@ export class Agent extends EventTarget {
             };
             const onFailed = (ev) => {
                 cleanup();
-                reject(new Error(ev.detail));
+                const err = new Error(ev.detail);
+                err.category = "host-init";
+                reject(err);
             };
             this.addEventListener("ready", onReady);
             this.addEventListener("initFailed", onFailed);
@@ -677,6 +683,7 @@ export class Agent extends EventTarget {
                 if (!this.#transport.connected) throw new Error("Not connected to native host");
                 updateStatus("Waiting for native host startup...");
                 await this.#waitUntilReady();
+                clearErrors("host-init");
                 clearStatus();
                 if (message?.action === "http-auth-cancel") {
                     // Cancel the auth request so the browser aborts navigation.
