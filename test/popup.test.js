@@ -1040,20 +1040,31 @@ describe("Popup script", { concurrency: false }, () => {
 
         popupReceiver.postMessage({ action: "error", error: "Host hash mismatch", category: "host-init" });
         await settleAsync();
+        assert.strictEqual(document.querySelectorAll("p.error").length, 1);
+        assert.strictEqual(document.querySelector("p.error")._errorTimer, undefined, "host-init errors do not expire");
         tabReceiver.postMessage({ action: "error", error: "Configuration unavailable" });
         await settleAsync();
         assert.strictEqual(document.querySelector("p.error")?.textContent, "Host hash mismatch");
+        assert.strictEqual(document.querySelectorAll("p.error").length, 1);
 
         popupReceiver.postMessage({ action: "error", error: "Updated host failure", category: "host-init" });
         await settleAsync();
         assert.strictEqual(document.querySelector("p.error")?.textContent, "Updated host failure");
+        assert.strictEqual(document.querySelectorAll("p.error").length, 1);
 
         popupReceiver.postMessage({ action: "clear-errors", category: "host-init" });
         await settleAsync();
-        tabReceiver.postMessage({ action: "error", error: "Configuration unavailable" });
+        assert.strictEqual(
+            document.querySelector("p.error")?.textContent,
+            "Configuration unavailable",
+            "deferred errors replay after recovery",
+        );
+        assert.strictEqual(document.querySelectorAll("p.error").length, 1);
+        tabReceiver.postMessage({ action: "error", error: "Page unavailable" });
         await settleAsync();
-        assert.strictEqual(document.querySelector("p.error")?.textContent, "Configuration unavailable");
-        document.querySelectorAll("p.error").forEach((el) => el.remove());
+        assert.strictEqual(document.querySelector("p.error")?.textContent, "Page unavailable");
+        popupReceiver.postMessage({ action: "clear-errors" });
+        await settleAsync();
     });
 
     // -----------------------------------------------------------------------

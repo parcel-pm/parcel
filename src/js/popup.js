@@ -234,6 +234,7 @@
 
     let suppressErrors = false;
     let bootstrapVersionValue = null;
+    let deferredError = null;
     const port = chrome.runtime.connect({ name: "popup" });
     // Handle errors before startup requests; config, scope, and match can fail while the rest of the popup is still initialising.
     port.onMessage.addListener((msg) => {
@@ -241,11 +242,18 @@
             if (suppressErrors) return;
             showError(msg.error, Object.prototype.hasOwnProperty.call(msg, "category") ? msg.category : null);
         } else if (msg.action === "clear-errors") {
-            const selector = Object.prototype.hasOwnProperty.call(msg, "category") ? `p.error.error-category-${msg.category}` : "p.error";
+            const hasCategory = Object.prototype.hasOwnProperty.call(msg, "category");
+            const selector = hasCategory ? `p.error.error-category-${msg.category}` : "p.error";
             document.querySelectorAll(selector).forEach((el) => {
                 if (el._errorTimer) clearTimeout(el._errorTimer);
                 el.remove();
             });
+            if (!hasCategory) deferredError = null;
+            if (msg.category === "host-init" && deferredError) {
+                const next = deferredError;
+                deferredError = null;
+                showError(next.message, next.category, next.timeout);
+            }
         }
     });
     port.postMessage({ action: "auth", token, tab, mode });
@@ -790,7 +798,7 @@
     }
 
     /**
-     * Show an error banner at the top of the popup, replacing any existing banner.
+     * Show an error banner, deferring ordinary errors while a host-initialisation error is active.
      * @since 1.0.7
      * @param {string} message - The error message to display.
      * @param {string} [category=null] - Optional category class for targeted clearing.
@@ -798,7 +806,10 @@
      * @returns {void}
      */
     function showError(message, category = null, timeout = 10000) {
-        if (category !== "host-init" && document.querySelector("p.error.error-category-host-init")) return;
+        if (category !== "host-init" && document.querySelector("p.error.error-category-host-init")) {
+            deferredError = { message, category, timeout };
+            return;
+        }
         setStatus("Error");
         document.querySelectorAll("p.error").forEach((el) => {
             if (el._errorTimer) clearTimeout(el._errorTimer);
@@ -809,6 +820,7 @@
         if (category !== null) p.classList.add(`error-category-${category}`);
         p.textContent = message;
         document.body.insertAdjacentElement("afterbegin", p);
+        document.querySelectorAll("parcel-detail").forEach((el) => el.remove());
         document.getElementById("modal-shade").classList.add("hidden");
         p.scrollIntoView({ behavior: "instant", block: "nearest" });
         if (category !== "host-init") {

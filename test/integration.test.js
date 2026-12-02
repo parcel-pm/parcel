@@ -1159,9 +1159,10 @@ describe("Integration script", { concurrency: false }, () => {
         makeInput({ type: "email", name: "user" });
         delete document._parcelError;
         stashReports.length = 0;
-        mock.chrome.runtime.sendMessage({ action: "parcel-error-stash", error: "the fill failed" });
+        mock.chrome.runtime.sendMessage({ action: "parcel-error-stash", error: "the fill failed", category: "host-init" });
         await settleAsync();
         assert.strictEqual(document._parcelError, "the fill failed", "the instruction handler must store the stash");
+        assert.strictEqual(document._parcelErrorCategory, "host-init", "the instruction handler must store the category");
         assert.ok(
             stashReports.some((r) => r.stashed === true),
             "the instruction handler must report stash presence for the badge",
@@ -1172,10 +1173,13 @@ describe("Integration script", { concurrency: false }, () => {
         const errPromise = nextMessage(port, "error", 3000);
         const originPromise = nextMessage(port, "origin", 3000);
         port.postMessage({ action: "ready" });
-        assert.strictEqual((await errPromise).error, "An earlier error occurred: the fill failed");
+        const err = await errPromise;
+        assert.strictEqual(err.error, "An earlier error occurred: the fill failed");
+        assert.strictEqual(err.category, "host-init", "the stashed category must be preserved");
         await originPromise;
 
         assert.strictEqual(document._parcelError, undefined, "the stash must be deleted after a successful delivery");
+        assert.strictEqual(document._parcelErrorCategory, undefined, "the stashed category must be deleted after delivery");
         assert.ok(
             stashReports.some((r) => r.stashed === false),
             "the badge clear must be reported after delivery",

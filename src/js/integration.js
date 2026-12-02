@@ -300,6 +300,7 @@
             if (window === window.top && typeof msg.error === "string" && msg.error) {
                 // relayed stash write also follows latest-wins, overwriting any pending stash
                 document._parcelError = msg.error;
+                document._parcelErrorCategory = typeof msg.category === "string" ? msg.category : null;
                 reportStashPresence(true);
             }
         }
@@ -1021,10 +1022,11 @@
                 if (window === window.top) {
                     // the top frame owns the stash - store it directly; the newest error wins, deliberately overwriting any pending stash
                     document._parcelError = msg.error;
+                    document._parcelErrorCategory = typeof msg.category === "string" ? msg.category : null;
                     reportStashPresence(true);
                 } else {
                     // a frame cannot write another frame's document — relay through the worker
-                    reportStashedError(msg.error);
+                    reportStashedError(msg.error, msg.category);
                 }
             }
             return false;
@@ -1038,11 +1040,12 @@
      * next popup displays it.
      * @since 1.0.7
      * @param {string} error - The undelivered error message.
+     * @param {string} [category] - Optional error category.
      * @returns {void}
      */
-    function reportStashedError(error) {
+    function reportStashedError(error, category) {
         try {
-            chrome.runtime.sendMessage({ type: "parcel-error-stash", error }, () => void chrome.runtime.lastError);
+            chrome.runtime.sendMessage({ type: "parcel-error-stash", error, category }, () => void chrome.runtime.lastError);
         } catch (_err) {
             // Extension context invalidated — nothing can be stashed or badged
         }
@@ -1210,13 +1213,12 @@
             if (msg?.action === "ready") {
                 // push an error stashed from an earlier, undeliverable popup response (top frame owns the stash)
                 if (window === window.top && typeof document._parcelError === "string" && document._parcelError) {
-                    const delivered = maybePost(
-                        port,
-                        { action: "error", error: `An earlier error occurred: ${document._parcelError}` },
-                        { stashOnFailure: false },
-                    );
+                    const errorMessage = { action: "error", error: `An earlier error occurred: ${document._parcelError}` };
+                    if (typeof document._parcelErrorCategory === "string") errorMessage.category = document._parcelErrorCategory;
+                    const delivered = maybePost(port, errorMessage, { stashOnFailure: false });
                     if (delivered) {
                         delete document._parcelError;
+                        delete document._parcelErrorCategory;
                         reportStashPresence(false);
                     }
                     // undelivered — the stash and badge stay for the next popup open
