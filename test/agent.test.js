@@ -2359,6 +2359,15 @@ describe("Agent initialisation failures", () => {
         await readyPromise;
         const clear = await clearPromise;
         assert.strictEqual(clear.category, "host-init", "successful initialisation clears the active popup error");
+
+        const messages = [];
+        popup.onMessage.addListener((msg) => messages.push(msg));
+        const configPromise = nextMessage(popup, "config");
+        popup.postMessage({ action: "config" });
+        await configPromise;
+        const statusIndex = messages.findIndex((msg) => msg.action === "clear-status");
+        const clearIndex = messages.findIndex((msg) => msg.action === "clear-errors" && msg.category === "host-init");
+        assert.ok(statusIndex >= 0 && clearIndex > statusIndex, "status clears before deferred errors replay");
     });
 
     test("broadcast init error propagates to popup after disconnect", async () => {

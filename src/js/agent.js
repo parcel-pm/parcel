@@ -698,8 +698,8 @@ export class Agent extends EventTarget {
                 if (!this.#transport.connected) throw new Error("Not connected to native host");
                 updateStatus("Waiting for native host startup...");
                 await this.#waitUntilReady();
-                clearErrors("host-init");
                 clearStatus();
+                clearErrors("host-init");
                 if (message?.action === "http-auth-cancel") {
                     // Cancel the auth request so the browser aborts navigation.
                     if (this.#pendingAuthCallbacks.has(token)) {

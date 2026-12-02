@@ -1041,6 +1041,7 @@ describe("Popup script", { concurrency: false }, () => {
         popupReceiver.postMessage({ action: "error", error: "Host hash mismatch", category: "host-init" });
         await settleAsync();
         assert.strictEqual(document.querySelectorAll("p.error").length, 1);
+        assert.ok(document.querySelector("p.error").classList.contains("error-priority-host-init"));
         assert.strictEqual(document.querySelector("p.error")._errorTimer, undefined, "host-init errors do not expire");
         tabReceiver.postMessage({ action: "error", error: "Configuration unavailable" });
         await settleAsync();
@@ -1063,6 +1064,34 @@ describe("Popup script", { concurrency: false }, () => {
         tabReceiver.postMessage({ action: "error", error: "Page unavailable" });
         await settleAsync();
         assert.strictEqual(document.querySelector("p.error")?.textContent, "Page unavailable");
+        popupReceiver.postMessage({ action: "clear-errors" });
+        await settleAsync();
+
+        popupReceiver.postMessage({ action: "error", error: "Host hash mismatch", category: "host-init" });
+        await settleAsync();
+        tabReceiver.postMessage({ action: "error", error: "Stale configuration error", category: "config" });
+        await settleAsync();
+        popupReceiver.postMessage({ action: "clear-errors", category: "config" });
+        await settleAsync();
+        popupReceiver.postMessage({ action: "clear-errors", category: "host-init" });
+        await settleAsync();
+        assert.strictEqual(document.querySelector("p.error"), null, "category clearing cancels the deferred error");
+    });
+
+    test("stashed host-init errors retain their category without priority or persistence", async () => {
+        const popupReceiver = portReceivers["popup"];
+        const tabReceiver = portReceivers["broadcast"];
+        tabReceiver.postMessage({ action: "error", error: "An earlier error occurred: host failed", category: "host-init" });
+        await settleAsync();
+
+        const replay = document.querySelector("p.error");
+        assert.ok(replay.classList.contains("error-category-host-init"));
+        assert.ok(!replay.classList.contains("error-priority-host-init"));
+        assert.ok(replay._errorTimer, "historical host-init errors expire normally");
+
+        popupReceiver.postMessage({ action: "error", error: "New match error", category: "match" });
+        await settleAsync();
+        assert.strictEqual(document.querySelector("p.error")?.textContent, "New match error");
         popupReceiver.postMessage({ action: "clear-errors" });
         await settleAsync();
     });

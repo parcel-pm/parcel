@@ -248,11 +248,11 @@
                 if (el._errorTimer) clearTimeout(el._errorTimer);
                 el.remove();
             });
-            if (!hasCategory) deferredError = null;
+            if (!hasCategory || deferredError?.category === msg.category) deferredError = null;
             if (msg.category === "host-init" && deferredError) {
                 const next = deferredError;
                 deferredError = null;
-                showError(next.message, next.category, next.timeout);
+                showError(next.message, next.category, next.timeout, next.prioritizeHostInit);
             }
         }
     });
@@ -739,7 +739,7 @@
         } else if (msg?.action === "clear-status") {
             setStatus("Idle");
         } else if (msg?.action === "error") {
-            showError(msg.error, null, 5000);
+            showError(msg.error, Object.prototype.hasOwnProperty.call(msg, "category") ? msg.category : null, 5000, false);
         } else if (msg?.action === "origin") {
             // URL-scope features for the serving frame, relayed by integration.js
             if (Array.isArray(msg.features)) {
@@ -803,11 +803,13 @@
      * @param {string} message - The error message to display.
      * @param {string} [category=null] - Optional category class for targeted clearing.
      * @param {number} [timeout=10000] - Milliseconds before ordinary errors expire.
+     * @param {boolean} [prioritizeHostInit=true] - Whether a host-init error is current rather than historical.
      * @returns {void}
      */
-    function showError(message, category = null, timeout = 10000) {
-        if (category !== "host-init" && document.querySelector("p.error.error-category-host-init")) {
-            deferredError = { message, category, timeout };
+    function showError(message, category = null, timeout = 10000, prioritizeHostInit = true) {
+        const isCurrentHostInit = category === "host-init" && prioritizeHostInit;
+        if (!isCurrentHostInit && document.querySelector("p.error.error-priority-host-init")) {
+            deferredError = { message, category, timeout, prioritizeHostInit };
             return;
         }
         setStatus("Error");
@@ -818,12 +820,13 @@
         const p = document.createElement("p");
         p.classList.add("error");
         if (category !== null) p.classList.add(`error-category-${category}`);
+        if (isCurrentHostInit) p.classList.add("error-priority-host-init");
         p.textContent = message;
         document.body.insertAdjacentElement("afterbegin", p);
         document.querySelectorAll("parcel-detail").forEach((el) => el.remove());
         document.getElementById("modal-shade").classList.add("hidden");
         p.scrollIntoView({ behavior: "instant", block: "nearest" });
-        if (category !== "host-init") {
+        if (!isCurrentHostInit) {
             p._errorTimer = setTimeout(() => {
                 delete p._errorTimer;
                 p.remove();
