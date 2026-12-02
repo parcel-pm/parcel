@@ -494,6 +494,7 @@ describe("Agent", () => {
             assert.strictEqual(forwarded[0].tabId, 42);
             assert.strictEqual(forwarded[0].options.frameId, 0);
             assert.strictEqual(forwarded[0].msg.error, "decryption failed: bad pin");
+            assert.strictEqual(forwarded[0].msg.category, "decrypt");
             assert.strictEqual(mock.getBadgeText(42), "", "the badge only follows the presence report");
 
             // simulate the top frame's presence report after storing the stash
@@ -754,7 +755,7 @@ describe("Agent", () => {
     });
 
     test("error relay report sends a stash instruction to the sender's tab without badging directly", async () => {
-        mock.fireRuntimeMessage({ type: "parcel-error-stash", error: "boom" }, { tab: { id: 7 } });
+        mock.fireRuntimeMessage({ type: "parcel-error-stash", error: "boom", category: "host-init" }, { tab: { id: 7 } });
         await settleAsync();
 
         assert.strictEqual(mock.getBadgeText(7), "", "the badge only follows a presence report");
@@ -764,6 +765,7 @@ describe("Agent", () => {
         assert.strictEqual(forwarded[0].tabId, 7);
         assert.strictEqual(forwarded[0].options.frameId, 0);
         assert.strictEqual(forwarded[0].msg.error, "boom");
+        assert.strictEqual(forwarded[0].msg.category, "host-init");
     });
 
     test("presence reports set and clear the tab badge without forwarding", async () => {
@@ -2332,15 +2334,40 @@ describe("Agent initialisation failures", () => {
         if (scopedHandler) uninstallNativeHandler(scopedMock, scopedHandler);
     });
 
-    test("invalid config triggers initFailed", async () => {
+    test("invalid config triggers initFailed and recovery clears the popup error", async () => {
+        let recovered = false;
         scopedHandler = installNativeHandler(scopedMock, (msg) => {
             if (msg.action === "install") return { success: true, message: "installed" };
-            if (msg.action === "configure") return { modified: 1, passdir: "/home/test/.password-store" };
+            if (msg.action === "configure") return recovered ? makeValidConfig() : { modified: 1, passdir: "/home/test/.password-store" };
         });
         stubInitAssets(scopedMock);
+        const popup = scopedMock.chrome.runtime.connect({ name: "popup" });
+        await settleAsync();
+        popup.postMessage({ action: "auth", token: "broadcast", tab: { id: 1 } });
+        const errPromise = nextMessage(popup, "error");
+        popup.postMessage({ action: "match", url: "https://example.com" });
         scopedAgent.dispatchEvent(new CustomEvent("parcel::native::bootstrap"));
         const ev = await once(scopedAgent, "initFailed");
         assert.ok(ev.detail?.includes("Invalid configuration"), "initFailed fired with config error");
+        const err = await errPromise;
+        assert.strictEqual(err.category, "host-init");
+
+        recovered = true;
+        const clearPromise = nextMessage(popup, "clear-errors");
+        const readyPromise = once(scopedAgent, "ready");
+        scopedAgent.dispatchEvent(new CustomEvent("parcel::native::bootstrap"));
+        await readyPromise;
+        const clear = await clearPromise;
+        assert.strictEqual(clear.category, "host-init", "successful initialisation clears the active popup error");
+
+        const messages = [];
+        popup.onMessage.addListener((msg) => messages.push(msg));
+        const configPromise = nextMessage(popup, "config");
+        popup.postMessage({ action: "config" });
+        await configPromise;
+        const statusIndex = messages.findIndex((msg) => msg.action === "clear-status");
+        const clearIndex = messages.findIndex((msg) => msg.action === "clear-errors" && msg.category === "host-init");
+        assert.ok(statusIndex >= 0 && clearIndex > statusIndex, "status clears before deferred errors replay");
     });
 
     test("broadcast init error propagates to popup after disconnect", async () => {
@@ -2370,6 +2397,7 @@ describe("Agent initialisation failures", () => {
             err.error?.includes("parcelrc file must have permissions 0600"),
             "popup receives the parcelrc error, not a generic disconnect message",
         );
+        assert.strictEqual(err.category, "host-init");
     });
 
     test("keepalive: onMessage listener registered for content-script pings", async () => {

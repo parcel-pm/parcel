@@ -233,7 +233,30 @@
             : await connectToTab(resyncTabPort);
 
     let suppressErrors = false;
+    let bootstrapVersionValue = null;
+    let deferredError = null;
     const port = chrome.runtime.connect({ name: "popup" });
+    // Handle errors before startup requests; config, scope, and match can fail while the rest of the popup is still initialising.
+    port.onMessage.addListener((msg) => {
+        if (msg.action === "error") {
+            if (suppressErrors) return;
+            showError(msg.error, Object.prototype.hasOwnProperty.call(msg, "category") ? msg.category : null);
+        } else if (msg.action === "clear-errors") {
+            const hasCategory = Object.prototype.hasOwnProperty.call(msg, "category");
+            const selector = hasCategory ? `p.error.error-category-${msg.category}` : "p.error";
+            document.querySelectorAll(selector).forEach((el) => {
+                if (el._errorTimer) clearTimeout(el._errorTimer);
+                el.remove();
+            });
+            if (!hasCategory || deferredError?.category === msg.category) deferredError = null;
+            if (msg.category === "host-init" && deferredError) {
+                const next = deferredError;
+                deferredError = null;
+                showError(next.message, next.category, next.timeout, next.prioritizeHostInit);
+            }
+            if (!document.querySelector("p.error") && document.querySelector("#status-text").textContent === "Error") setStatus("Idle");
+        }
+    });
     port.postMessage({ action: "auth", token, tab, mode });
 
     // parcel config from the native host
@@ -717,19 +740,7 @@
         } else if (msg?.action === "clear-status") {
             setStatus("Idle");
         } else if (msg?.action === "error") {
-            setStatus("Error");
-            const p = document.createElement("p");
-            p.classList.add("error");
-            p.textContent = msg.error;
-            document.querySelectorAll("p.error").forEach((el) => {
-                if (el._errorTimer) clearTimeout(el._errorTimer);
-                el.remove();
-            });
-            document.body.insertAdjacentElement("afterbegin", p);
-            p._errorTimer = setTimeout(() => {
-                delete p._errorTimer;
-                p.remove();
-            }, 5000);
+            showError(msg.error, Object.prototype.hasOwnProperty.call(msg, "category") ? msg.category : null, 5000, false);
         } else if (msg?.action === "origin") {
             // URL-scope features for the serving frame, relayed by integration.js
             if (Array.isArray(msg.features)) {
@@ -762,7 +773,6 @@
     });
 
     // display extension & bootstrap versions once the (possibly late) status resolves
-    let bootstrapVersionValue = null;
     bootstrapVersion.then((version) => {
         bootstrapVersionValue = version;
         if (version != null) {
@@ -789,13 +799,20 @@
     }
 
     /**
-     * Show an error banner at the top of the popup, replacing any existing banner.
+     * Show an error banner, deferring ordinary errors while a host-initialisation error is active.
      * @since 1.0.7
      * @param {string} message - The error message to display.
      * @param {string} [category=null] - Optional category class for targeted clearing.
+     * @param {number} [timeout=10000] - Milliseconds before ordinary errors expire.
+     * @param {boolean} [prioritizeHostInit=true] - Whether a host-init error is current rather than historical.
      * @returns {void}
      */
-    function showError(message, category = null) {
+    function showError(message, category = null, timeout = 10000, prioritizeHostInit = true) {
+        const isCurrentHostInit = category === "host-init" && prioritizeHostInit;
+        if (!isCurrentHostInit && document.querySelector("p.error.error-priority-host-init")) {
+            deferredError = { message, category, timeout, prioritizeHostInit };
+            return;
+        }
         setStatus("Error");
         document.querySelectorAll("p.error").forEach((el) => {
             if (el._errorTimer) clearTimeout(el._errorTimer);
@@ -804,14 +821,19 @@
         const p = document.createElement("p");
         p.classList.add("error");
         if (category !== null) p.classList.add(`error-category-${category}`);
+        if (isCurrentHostInit) p.classList.add("error-priority-host-init");
         p.textContent = message;
         document.body.insertAdjacentElement("afterbegin", p);
+        document.querySelectorAll("parcel-detail").forEach((el) => el.remove());
         document.getElementById("modal-shade").classList.add("hidden");
         p.scrollIntoView({ behavior: "instant", block: "nearest" });
-        p._errorTimer = setTimeout(() => {
-            delete p._errorTimer;
-            p.remove();
-        }, 10000);
+        if (!isCurrentHostInit) {
+            p._errorTimer = setTimeout(() => {
+                delete p._errorTimer;
+                p.remove();
+                if (!document.querySelector("p.error") && document.querySelector("#status-text").textContent === "Error") setStatus("Idle");
+            }, timeout);
+        }
     }
 
     /**
@@ -1111,15 +1133,6 @@
             }
         } else if (msg.action === "http-auth-done") {
             tabPort.postMessage({ action: "close-popup" });
-        } else if (msg.action === "error") {
-            if (suppressErrors) return;
-            showError(msg.error, Object.prototype.hasOwnProperty.call(msg, "category") ? msg.category : null);
-        } else if (msg.action === "clear-errors") {
-            const selector = Object.prototype.hasOwnProperty.call(msg, "category") ? `p.error.error-category-${msg.category}` : "p.error";
-            document.querySelectorAll(selector).forEach((el) => {
-                if (el._errorTimer) clearTimeout(el._errorTimer);
-                el.remove();
-            });
         }
     });
 

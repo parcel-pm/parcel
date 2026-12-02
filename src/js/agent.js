@@ -42,6 +42,8 @@ export class Agent extends EventTarget {
     #bootstrapVersion = null;
     /** @type {Set<chrome.runtime.Port>} Popup ports connected before the bootstrap version arrived. */
     #pendingBootstrapPorts = new Set();
+    /** @type {Set<chrome.runtime.Port>} Connected toolbar and context popup ports. */
+    #popupPorts = new Set();
 
     /**
      * Construct a new Agent instance.
@@ -122,6 +124,7 @@ export class Agent extends EventTarget {
         this.#transport = new NativeTransport({
             onError: (message) => {
                 this.#initError = new Error(message);
+                this.#initError.category = "host-init";
                 console.error(this.#initError);
                 this.dispatchEvent(new CustomEvent("initFailed", { detail: message }));
             },
@@ -171,8 +174,16 @@ export class Agent extends EventTarget {
             this.#transport.startNativePing();
             this.#initError = null;
             this.#initRetries = 0;
+            for (const port of this.#popupPorts) {
+                try {
+                    port.postMessage({ action: "clear-errors", category: "host-init" });
+                } catch (_err) {
+                    this.#popupPorts.delete(port);
+                }
+            }
             this.dispatchEvent(new CustomEvent("ready"));
         } catch (err) {
+            err.category = "host-init";
             this.#initError = err;
             console.error(`Agent initialisation failed: ${err.message}`);
             this.dispatchEvent(new CustomEvent("initFailed", { detail: err.message }));
@@ -223,7 +234,9 @@ export class Agent extends EventTarget {
             };
             const timer = setTimeout(() => {
                 cleanup();
-                reject(new Error("Native host initialisation timed out"));
+                const err = new Error("Native host initialisation timed out");
+                err.category = "host-init";
+                reject(err);
             }, timeout);
             const onReady = () => {
                 cleanup();
@@ -231,7 +244,9 @@ export class Agent extends EventTarget {
             };
             const onFailed = (ev) => {
                 cleanup();
-                reject(new Error(ev.detail));
+                const err = new Error(ev.detail);
+                err.category = "host-init";
+                reject(err);
             };
             this.addEventListener("ready", onReady);
             this.addEventListener("initFailed", onFailed);
@@ -467,7 +482,7 @@ export class Agent extends EventTarget {
      * set the tab badge; error reports are relay requests from non-top frames,
      * which cannot write the top frame's document themselves.
      * @since 1.0.7
-     * @param {object} msg - The report: `{type: "parcel-error-stash", error?: string, stashed?: boolean}`.
+     * @param {object} msg - The report: `{type: "parcel-error-stash", error?: string, category?: string, stashed?: boolean}`.
      * @param {chrome.runtime.MessageSender} sender - The sending content script's context.
      * @returns {Promise<void>}
      */
@@ -477,7 +492,7 @@ export class Agent extends EventTarget {
         const error = typeof msg.error === "string" && msg.error ? msg.error : null;
         try {
             if (error !== null) {
-                await this.#sendStashInstruction(tabId, error);
+                await this.#sendStashInstruction(tabId, error, msg.category);
                 return;
             }
             const present = msg.stashed === true;
@@ -495,12 +510,13 @@ export class Agent extends EventTarget {
      * @since 1.0.7
      * @param {number} tabId - The tab whose top frame should stash the error.
      * @param {string} error - The error message to stash.
+     * @param {string} [category] - Optional error category.
      * @returns {Promise<void>}
      */
-    async #sendStashInstruction(tabId, error) {
+    async #sendStashInstruction(tabId, error, category) {
         if (typeof tabId !== "number" || typeof error !== "string" || !error) return;
         try {
-            await chrome.tabs.sendMessage(tabId, { action: "parcel-error-stash", error }, { frameId: 0 });
+            await chrome.tabs.sendMessage(tabId, { action: "parcel-error-stash", error, category }, { frameId: 0 });
         } catch (_err) {
             // The top frame is unreachable (e.g. navigated away) — nothing can be stashed or badged.
         }
@@ -526,6 +542,11 @@ export class Agent extends EventTarget {
         if (port.name?.startsWith("popup-bridge:")) {
             await this.#bridgePopup(port);
             return;
+        }
+
+        if (port.name === "popup") {
+            this.#popupPorts.add(port);
+            port.onDisconnect.addListener(() => this.#popupPorts.delete(port));
         }
 
         if (port.name === "auth") {
@@ -678,6 +699,7 @@ export class Agent extends EventTarget {
                 updateStatus("Waiting for native host startup...");
                 await this.#waitUntilReady();
                 clearStatus();
+                clearErrors("host-init");
                 if (message?.action === "http-auth-cancel") {
                     // Cancel the auth request so the browser aborts navigation.
                     if (this.#pendingAuthCallbacks.has(token)) {
@@ -773,7 +795,7 @@ export class Agent extends EventTarget {
                                 tabPort.onMessage.addListener((msg) => {
                                     // No popup is attached to this port, so fill errors can only be stashed;
                                     // the badge and the next popup then surface them.
-                                    if (msg?.action === "error") void this.#sendStashInstruction(tabId, msg.error);
+                                    if (msg?.action === "error") void this.#sendStashInstruction(tabId, msg.error, msg.category);
                                 });
                                 try {
                                     tabPort.postMessage({
@@ -946,19 +968,21 @@ export class Agent extends EventTarget {
             } catch (err) {
                 if (Object.prototype.hasOwnProperty.call(err, "logAs")) console[err.logAs](err);
                 else console.error(err);
+                const category = err.category || message?.action || "default";
                 try {
                     if (message?.action === "clipboard") {
                         // The call was never dispatched (e.g. no host connection), so the host cannot
                         // have written anything; report it as a fallback-safe refusal rather than an error
                         post({ action: "clipboard-result", ok: false, error: err.message, requestId: message.requestId });
                     } else {
-                        post({ action: "error", error: err.message, category: err.category || message?.action || "default" });
+                        post({ action: "error", error: err.message, category });
                     }
                 } catch (_postErr) {
                     chrome.runtime.lastError;
                     // The popup is gone (e.g. pinentry focus loss closed it mid-decrypt) — send a stash
                     // instruction for its tab so the badge and the next popup can surface the error.
-                    if (!err.isParcelPortFailure && typeof tabId === "number") void this.#sendStashInstruction(tabId, err.message);
+                    if (!err.isParcelPortFailure && typeof tabId === "number")
+                        void this.#sendStashInstruction(tabId, err.message, category);
                 }
             }
         });

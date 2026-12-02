@@ -1033,6 +1033,83 @@ describe("Popup script", { concurrency: false }, () => {
         assert.strictEqual(document.querySelector("p.error").textContent, "Network error");
     });
 
+    test("host-init errors take priority until cleared", async () => {
+        document.querySelectorAll("p.error").forEach((el) => el.remove());
+        const popupReceiver = portReceivers["popup"];
+        const tabReceiver = portReceivers["broadcast"];
+
+        popupReceiver.postMessage({ action: "error", error: "Host hash mismatch", category: "host-init" });
+        await settleAsync();
+        assert.strictEqual(document.querySelectorAll("p.error").length, 1);
+        assert.ok(document.querySelector("p.error").classList.contains("error-priority-host-init"));
+        assert.strictEqual(document.querySelector("p.error")._errorTimer, undefined, "host-init errors do not expire");
+        tabReceiver.postMessage({ action: "error", error: "Configuration unavailable" });
+        await settleAsync();
+        assert.strictEqual(document.querySelector("p.error")?.textContent, "Host hash mismatch");
+        assert.strictEqual(document.querySelectorAll("p.error").length, 1);
+
+        popupReceiver.postMessage({ action: "error", error: "Updated host failure", category: "host-init" });
+        await settleAsync();
+        assert.strictEqual(document.querySelector("p.error")?.textContent, "Updated host failure");
+        assert.strictEqual(document.querySelectorAll("p.error").length, 1);
+
+        popupReceiver.postMessage({ action: "clear-errors", category: "host-init" });
+        await settleAsync();
+        assert.strictEqual(
+            document.querySelector("p.error")?.textContent,
+            "Configuration unavailable",
+            "deferred errors replay after recovery",
+        );
+        assert.strictEqual(document.querySelectorAll("p.error").length, 1);
+        tabReceiver.postMessage({ action: "error", error: "Page unavailable" });
+        await settleAsync();
+        assert.strictEqual(document.querySelector("p.error")?.textContent, "Page unavailable");
+        popupReceiver.postMessage({ action: "clear-errors" });
+        await settleAsync();
+
+        popupReceiver.postMessage({ action: "error", error: "Host hash mismatch", category: "host-init" });
+        await settleAsync();
+        tabReceiver.postMessage({ action: "error", error: "Stale configuration error", category: "config" });
+        await settleAsync();
+        popupReceiver.postMessage({ action: "clear-errors", category: "config" });
+        await settleAsync();
+        popupReceiver.postMessage({ action: "clear-errors", category: "host-init" });
+        await settleAsync();
+        assert.strictEqual(document.querySelector("p.error"), null, "category clearing cancels the deferred error");
+        assert.strictEqual(document.querySelector("#status-text").textContent, "Idle", "clearing the final error resets the status");
+    });
+
+    test("ordinary error expiry resets the status", async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        portReceivers["broadcast"].postMessage({ action: "error", error: "Temporary page error" });
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        assert.strictEqual(document.querySelector("p.error")?.textContent, "Temporary page error");
+        assert.strictEqual(document.querySelector("#status-text").textContent, "Error");
+
+        t.mock.timers.tick(5000);
+        assert.strictEqual(document.querySelector("p.error"), null);
+        assert.strictEqual(document.querySelector("#status-text").textContent, "Idle");
+        t.mock.timers.reset();
+    });
+
+    test("stashed host-init errors retain their category without priority or persistence", async () => {
+        const popupReceiver = portReceivers["popup"];
+        const tabReceiver = portReceivers["broadcast"];
+        tabReceiver.postMessage({ action: "error", error: "An earlier error occurred: host failed", category: "host-init" });
+        await settleAsync();
+
+        const replay = document.querySelector("p.error");
+        assert.ok(replay.classList.contains("error-category-host-init"));
+        assert.ok(!replay.classList.contains("error-priority-host-init"));
+        assert.ok(replay._errorTimer, "historical host-init errors expire normally");
+
+        popupReceiver.postMessage({ action: "error", error: "New match error", category: "match" });
+        await settleAsync();
+        assert.strictEqual(document.querySelector("p.error")?.textContent, "New match error");
+        popupReceiver.postMessage({ action: "clear-errors" });
+        await settleAsync();
+    });
+
     // -----------------------------------------------------------------------
     // target class detection (toolbar popup)
     // -----------------------------------------------------------------------
@@ -1143,6 +1220,47 @@ describe("Popup script", { concurrency: false }, () => {
         await import("../src/js/popup.js?no-ready-ack");
         await new Promise((resolve) => setTimeout(resolve, 1900));
         assert.match(globalThis.document.querySelector("p.error")?.textContent || "", /has not responded yet/i);
+    });
+
+    test("startup host-init errors survive repeated tab and ready failures", async () => {
+        document.querySelectorAll("p.error").forEach((el) => el.remove());
+        const startupDom = new JSDOM(document.documentElement.outerHTML, { url: "http://localhost/", pretendToBeVisual: true });
+        globalThis.window = startupDom.window;
+        globalThis.document = startupDom.window.document;
+        globalThis.Event = startupDom.window.Event;
+        globalThis.CustomEvent = startupDom.window.CustomEvent;
+        globalThis.MouseEvent = startupDom.window.MouseEvent;
+        globalThis.HTMLElement = startupDom.window.HTMLElement;
+        globalThis.customElements = startupDom.window.customElements;
+        globalThis.location = startupDom.window.location;
+        startupDom.window.close = () => {};
+        startupDom.window.Element.prototype.scrollIntoView = function () {};
+
+        const startupMock = createChromeMock({ baseUrl: "file://" + process.cwd() + "/src/" });
+        startupMock.installChrome();
+        startupMock.installBrowserPolyfills();
+        startupMock.setCurrentTab({ id: 42, url: "https://example.com/login", cookieStoreId: undefined });
+        chrome.runtime.onConnect.addListener((receiver) => {
+            if (receiver.name !== "popup") return;
+            receiver.onMessage.addListener((msg) => {
+                if (["config", "scope", "match"].includes(msg?.action)) {
+                    receiver.postMessage({ action: "error", error: "Host hash mismatch", category: "host-init" });
+                }
+            });
+        });
+        const tabsConnect = chrome.tabs.connect.bind(chrome.tabs);
+        chrome.tabs.connect = (tabId, info = {}) => {
+            const caller = tabsConnect(tabId, info);
+            const pair = startupMock.findTabPort(tabId, info.frameId ?? 0);
+            pair?.onMessage.addListener((msg) => {
+                if (msg?.action === "ready") pair.postMessage({ action: "error", error: "Configuration unavailable" });
+            });
+            return caller;
+        };
+
+        await import("../src/js/popup.js?startup-host-init-errors");
+        await new Promise((resolve) => setTimeout(resolve, 1900));
+        assert.strictEqual(globalThis.document.querySelector("p.error")?.textContent, "Host hash mismatch");
     });
 
     test("fill before the origin handshake carries the tab URL origin (F68M)", async () => {
