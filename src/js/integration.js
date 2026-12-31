@@ -594,7 +594,7 @@
     const POPUP_ANCHOR_GAP = 5;
 
     /**
-     * Total border height of the context-popup host (1px top + 1px bottom): the host div is
+     * Total border height of the context-popup host (1px top + 1px bottom): the host is
      * content-box, so the border-box height measured for placement checks exceeds its style
      * height by this much.
      */
@@ -619,16 +619,20 @@
      * @returns {void}
      */
     function removePopup(popup) {
-        if (!popup._scrimMode || popup._closing) {
+        const cleanup = () => {
+            if (popup._dialog?.open) popup._dialog.close();
+            popup._dialog?.remove();
             popup.remove();
+        };
+        if (!popup._scrimMode || popup._closing) {
+            cleanup();
             return;
         }
         popup._closing = true;
         if (typeof popup.animate !== "function") {
-            popup.remove();
+            cleanup();
             return;
         }
-        const cleanup = () => popup.remove();
         popup
             .animate([{ opacity: 1 }, { opacity: 0 }], {
                 duration: CEREMONY_FADE_MS,
@@ -637,6 +641,17 @@
             })
             .finished.then(cleanup, cleanup);
         setTimeout(cleanup, CEREMONY_FADE_MS + 100); // fail-safe if the animation never completes
+    }
+
+    /**
+     * Remove Parcel popups before focusing a page target outside the modal dialog.
+     * @since 1.0.9
+     * @param {HTMLElement} target - The page element to focus.
+     * @returns {void}
+     */
+    function closePopupsAndFocus(target) {
+        for (const popup of [...Helpers.shadowSelectorAll(".parcel-popup")]) removePopup(popup);
+        target.focus();
     }
 
     /**
@@ -661,6 +676,8 @@
             if (popup._parcelToken === token) return; // Don't reopen the popup if we just clicked its target field to close it
         }
 
+        const scrimMode = SCRIM_MODES.has(mode);
+
         // centred popups are not anchored to an element, so no coordinate adjustment applies
         if (!position?.centered) {
             // adjust coordinates if the target element is inside an iframe
@@ -677,17 +694,32 @@
                 };
             }
 
-            // adjust coordinates for scroll position
-            position = {
-                ...position,
-                top: position.top + window.scrollY,
-                bottom: position.bottom + window.scrollY,
-                left: position.left + window.scrollX,
-                right: position.right + window.scrollX,
-            };
+            // Scrim hosts use absolute document coordinates; modal dialogs use fixed viewport coordinates.
+            if (scrimMode) {
+                position = {
+                    ...position,
+                    top: position.top + window.scrollY,
+                    bottom: position.bottom + window.scrollY,
+                    left: position.left + window.scrollX,
+                    right: position.right + window.scrollX,
+                };
+            }
         }
 
+        const popupDialog = scrimMode ? null : document.createElement("dialog");
         const popup = document.createElement("div");
+        if (popupDialog) {
+            popup._dialog = popupDialog;
+            popupDialog.classList.add("parcel-dialog");
+            popupDialog.setAttribute(
+                "style",
+                "color-scheme: initial; position: fixed; inset: 0; width: 0; height: 0; max-width: none; max-height: none; min-width: 0; min-height: 0; margin: 0; padding: 0; border: none; background: transparent; overflow: visible;",
+            );
+            const backdropStyle = document.createElement("style");
+            backdropStyle.textContent = ".parcel-dialog::backdrop { background: transparent; }";
+            popupDialog.appendChild(backdropStyle);
+            popupDialog.appendChild(popup);
+        }
         popup._parcelCreated = Date.now();
         popup._parcelToken = token;
         popup.setAttribute(
@@ -697,11 +729,11 @@
         popup.classList.add("parcel-popup");
         if (mode) popup.classList.add(`mode-${mode}`);
         const root = popup.attachShadow({ mode: "closed" });
-        popup.style.position = "absolute";
+        popup.style.position = scrimMode ? "absolute" : "fixed";
         if (position?.centered) {
             // rough centre until the first resize message arrives with the real size
-            popup.style.top = `${window.scrollY + Math.max(0, (window.innerHeight - 300) / 2)}px`;
-            popup.style.left = `${window.scrollX + Math.max(0, (window.innerWidth - 300) / 2)}px`;
+            popup.style.top = `${(scrimMode ? window.scrollY : 0) + Math.max(0, (window.innerHeight - 300) / 2)}px`;
+            popup.style.left = `${(scrimMode ? window.scrollX : 0) + Math.max(0, (window.innerWidth - 300) / 2)}px`;
         } else {
             popup.style.top = `${position.bottom + 5}px`;
             popup.style.left = `${position.left + 5}px`;
@@ -714,7 +746,6 @@
         popup.style.minWidth = "200px";
         popup.style.boxSizing = "content-box";
 
-        const scrimMode = SCRIM_MODES.has(mode);
         popup._scrimMode = scrimMode;
         if (scrimMode) {
             // fullscreen scrim: the ceremony card (iframe) is grid-centred over a dimmed,
@@ -806,15 +837,14 @@
             if (position?.centered) {
                 // Re-apply: the centring fallback may have run before the iframe loaded, dropping its message.
                 if (heightConstraint !== null) constrainInnerHeight(heightConstraint);
-                popup.style.top = `${window.scrollY + Math.max(0, (window.innerHeight - rect.height) / 2)}px`;
-                popup.style.left = `${window.scrollX + Math.max(0, (window.innerWidth - rect.width) / 2)}px`;
+                popup.style.top = `${Math.max(0, (window.innerHeight - rect.height) / 2)}px`;
+                popup.style.left = `${Math.max(0, (window.innerWidth - rect.width) / 2)}px`;
                 return;
             }
 
-            // Border-box capacities either side of the target, in viewport coordinates
-            // (position.top/bottom are document coordinates; x/y are viewport-relative).
-            const spaceBelow = window.innerHeight - (position.bottom - window.scrollY) - POPUP_ANCHOR_GAP;
-            const spaceAbove = position.top - window.scrollY - POPUP_ANCHOR_GAP;
+            // Border-box capacities either side of the target, in viewport coordinates.
+            const spaceBelow = window.innerHeight - position.bottom - POPUP_ANCHOR_GAP;
+            const spaceAbove = position.top - POPUP_ANCHOR_GAP;
             if (rect.height <= spaceBelow || rect.height <= spaceAbove) {
                 if (heightConstraint !== null && rect.height < heightConstraint) {
                     // The content has shrunk below the constraint - release it so it can grow again.
@@ -841,15 +871,32 @@
                 heightConstraint = Math.max(MIN_POPUP_HEIGHT, window.innerHeight - 2 * POPUP_ANCHOR_GAP - POPUP_BORDER_HEIGHT);
                 constrainInnerHeight(heightConstraint);
                 popup.style.height = `${heightConstraint}px`;
-                popup.style.top = `${window.scrollY + Math.max(0, (window.innerHeight - (heightConstraint + POPUP_BORDER_HEIGHT)) / 2)}px`;
-                popup.style.left = `${window.scrollX + Math.max(0, (window.innerWidth - rect.width) / 2)}px`;
+                popup.style.top = `${Math.max(0, (window.innerHeight - (heightConstraint + POPUP_BORDER_HEIGHT)) / 2)}px`;
+                popup.style.left = `${Math.max(0, (window.innerWidth - rect.width) / 2)}px`;
                 return;
             }
             if (position.x + rect.width + 5 > window.innerWidth) popup.style.left = `${window.innerWidth - rect.width - 5}px`;
             else popup.style.left = `${position.left + 5}px`;
         };
 
-        document.body.appendChild(popup);
+        document.body.appendChild(popupDialog || popup);
+        if (popupDialog) {
+            popupDialog.addEventListener("cancel", (ev) => {
+                ev.preventDefault();
+                removePopup(popup);
+            });
+            popupDialog.addEventListener("close", () => {
+                if (popup.isConnected) removePopup(popup);
+            });
+            popupDialog.addEventListener("click", (ev) => {
+                if (ev.target !== popupDialog) return;
+                const rect = popup.getBoundingClientRect();
+                if (ev.clientX < rect.left || ev.clientX > rect.right || ev.clientY < rect.top || ev.clientY > rect.bottom) {
+                    removePopup(popup);
+                }
+            });
+            popupDialog.showModal();
+        }
         popup._resizeFn();
         if (scrimMode && typeof popup.animate === "function") {
             // fade the scrim in (WAAPI, matching the fade-out in removePopup)
@@ -1234,7 +1281,7 @@
                     targetClasses: port.name === "broadcast" ? await getPageTargetClasses() : undefined,
                 });
             } else if (msg?.action === "focus-target") {
-                el.focus();
+                closePopupsAndFocus(el);
             } else if (msg?.action === "focus-suspend") {
                 el._parcelFocusSuspended = true;
             } else if (msg?.action === "focus-resume") {
@@ -1296,12 +1343,12 @@
                             const submitButton = Helpers.shadowSelector(target.selector, group);
                             if (submitButton) {
                                 await new Promise((resolve) => requestAnimationFrame(resolve));
-                                submitButton.focus();
+                                closePopupsAndFocus(submitButton);
                                 break;
                             }
                         }
                     } else {
-                        el.focus();
+                        closePopupsAndFocus(el);
                     }
                 } catch (err) {
                     console.warn(err);

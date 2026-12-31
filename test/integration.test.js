@@ -210,6 +210,27 @@ describe("Integration script", { concurrency: false }, () => {
         assert.ok(popup, "popup element should exist");
     });
 
+    test("context popup opens modally above an existing page dialog (issue #247)", async () => {
+        clearBody();
+        const pageDialog = document.createElement("dialog");
+        document.body.appendChild(pageDialog);
+        const input = makeInput({ type: "email", name: "user" });
+        pageDialog.appendChild(input);
+        pageDialog.showModal();
+
+        const popupPromise = nextMessage(portReceivers["trigger"], "trigger-popup", 3000);
+        await click(input);
+        await popupPromise;
+
+        const popup = document.querySelector(".parcel-popup");
+        const dialog = popup.parentElement;
+        assert.strictEqual(dialog.tagName, "DIALOG");
+        assert.strictEqual(dialog.open, true);
+        assert.strictEqual(ctx.modalDialogs.at(-1), dialog, "context popup must be opened with showModal");
+        assert.strictEqual(popup.style.position, "fixed", "context popup uses viewport-relative positioning");
+        assert.strictEqual(pageDialog.open, true, "opening Parcel must not close the page dialog");
+    });
+
     test("popup contains a shadow root and iframe", async () => {
         clearBody();
         const triggerReceiver = portReceivers["trigger"];
@@ -256,11 +277,61 @@ describe("Integration script", { concurrency: false }, () => {
         await click(input);
         await promise;
 
-        assert.ok(document.querySelector(".parcel-popup"));
+        const popup = document.querySelector(".parcel-popup");
+        const dialog = popup.parentElement;
+        assert.ok(popup);
+        assert.ok(dialog.open, "context dialog should be open before close-popup");
         const triggerCaller = portCallers["trigger"];
         triggerCaller.postMessage({ action: "close-popup" });
         await flushMicrotasks();
+        assert.strictEqual(dialog.open, false, "close-popup must close the native dialog");
+        assert.strictEqual(dialog.isConnected, false, "close-popup must remove the dialog wrapper");
         assert.strictEqual(document.querySelector(".parcel-popup"), null);
+    });
+
+    test("Escape and external close remove the context dialog", async () => {
+        clearBody();
+        const input = makeInput({ type: "email", name: "user" });
+        const escapePopupPromise = nextMessage(portReceivers["trigger"], "trigger-popup", 3000);
+        await click(input);
+        await escapePopupPromise;
+        const escapeDialog = document.querySelector(".parcel-popup").parentElement;
+
+        const cancelEvent = new window.Event("cancel", { cancelable: true });
+        escapeDialog.dispatchEvent(cancelEvent);
+
+        assert.strictEqual(cancelEvent.defaultPrevented, true);
+        assert.strictEqual(escapeDialog.open, false);
+        assert.strictEqual(escapeDialog.isConnected, false);
+        assert.strictEqual(document.querySelector(".parcel-popup"), null);
+
+        const closePopupPromise = nextMessage(portReceivers["trigger"], "trigger-popup", 3000);
+        await click(input);
+        await closePopupPromise;
+        const closeDialog = document.querySelector(".parcel-popup").parentElement;
+        closeDialog.close();
+
+        assert.strictEqual(closeDialog.open, false);
+        assert.strictEqual(closeDialog.isConnected, false);
+        assert.strictEqual(document.querySelector(".parcel-popup"), null);
+    });
+
+    test("only clicks outside the context dialog bounds dismiss it", async () => {
+        clearBody();
+        const popupPromise = nextMessage(portReceivers["trigger"], "trigger-popup", 3000);
+        const input = makeInput({ type: "email", name: "user" });
+        await click(input);
+        await popupPromise;
+        const popup = document.querySelector(".parcel-popup");
+        const dialog = popup.parentElement;
+        popup.getBoundingClientRect = () => ({ left: 100, right: 200, top: 100, bottom: 200 });
+
+        dialog.dispatchEvent(new window.MouseEvent("click", { bubbles: true, clientX: 150, clientY: 150 }));
+        assert.strictEqual(document.querySelector(".parcel-popup"), popup, "an interior click must not dismiss");
+
+        dialog.dispatchEvent(new window.MouseEvent("click", { bubbles: true, clientX: 50, clientY: 150 }));
+        assert.strictEqual(dialog.open, false);
+        assert.strictEqual(document.querySelector(".parcel-popup"), null, "a backdrop click must dismiss");
     });
 
     // -----------------------------------------------------------------------
@@ -800,12 +871,19 @@ describe("Integration script", { concurrency: false }, () => {
         const originPromise = nextMessage(port, "origin", 3000);
         port.postMessage({ action: "ready" });
         await originPromise;
-
+        const dialog = document.querySelector(".parcel-dialog");
+        const originalFocus = input.focus.bind(input);
+        let focusSawClosedDialog = false;
+        input.focus = () => {
+            focusSawClosedDialog = !dialog.isConnected;
+            originalFocus();
+        };
         button.focus();
         assert.strictEqual(document.activeElement, button);
         port.postMessage({ action: "focus-target" });
         await settleAsync();
 
+        assert.strictEqual(focusSawClosedDialog, true, "focus-target must remove the modal before focusing");
         assert.strictEqual(document.activeElement, input);
     });
 
@@ -1529,8 +1607,16 @@ describe("Integration script", { concurrency: false }, () => {
         document.body.appendChild(form);
 
         let focused = false;
+        let focusSawClosedDialog = false;
+        let focusCompleted;
+        const submitFocused = new Promise((resolve, reject) => {
+            focusCompleted = resolve;
+            setTimeout(() => reject(new Error("submit button was not focused")), 3000).unref();
+        });
         submit.focus = () => {
             focused = true;
+            focusSawClosedDialog = !document.querySelector(".parcel-dialog");
+            focusCompleted();
         };
 
         const triggerReceiver = portReceivers["trigger"];
@@ -1566,10 +1652,9 @@ describe("Integration script", { concurrency: false }, () => {
         });
 
         await nextMessage(port, "close", 3000);
-        // submit focus runs inside requestAnimationFrame, which the test
-        // harness maps to setTimeout(0); settle the macrotask queue.
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await submitFocused;
         assert.strictEqual(user.value, "shadow-user");
         assert.ok(focused, "submit button inside shadow host should be focused after fill");
+        assert.strictEqual(focusSawClosedDialog, true, "post-fill focus must happen after modal removal");
     });
 });
