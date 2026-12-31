@@ -644,6 +644,17 @@
     }
 
     /**
+     * Remove Parcel popups before focusing a page target outside the modal dialog.
+     * @since 1.0.9
+     * @param {HTMLElement} target - The page element to focus.
+     * @returns {void}
+     */
+    function closePopupsAndFocus(target) {
+        for (const popup of [...Helpers.shadowSelectorAll(".parcel-popup")]) removePopup(popup);
+        target.focus();
+    }
+
+    /**
      * Trigger a popup for the given element, anchoring it to the element's position.
      * When `position.centered` is true (passkey ceremonies), the popup is centred in the
      * viewport instead of being anchored to an element.
@@ -1270,7 +1281,7 @@
                     targetClasses: port.name === "broadcast" ? await getPageTargetClasses() : undefined,
                 });
             } else if (msg?.action === "focus-target") {
-                el.focus();
+                closePopupsAndFocus(el);
             } else if (msg?.action === "focus-suspend") {
                 el._parcelFocusSuspended = true;
             } else if (msg?.action === "focus-resume") {
@@ -1332,12 +1343,12 @@
                             const submitButton = Helpers.shadowSelector(target.selector, group);
                             if (submitButton) {
                                 await new Promise((resolve) => requestAnimationFrame(resolve));
-                                submitButton.focus();
+                                closePopupsAndFocus(submitButton);
                                 break;
                             }
                         }
                     } else {
-                        el.focus();
+                        closePopupsAndFocus(el);
                     }
                 } catch (err) {
                     console.warn(err);
