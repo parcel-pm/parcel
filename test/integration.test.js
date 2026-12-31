@@ -1001,6 +1001,19 @@ describe("Integration script", { concurrency: false }, () => {
 
         const msg = await errPromise;
         assert.ok(msg.error.includes("Cannot find a suitable autofill target"));
+        assert.strictEqual(msg.category, "autofill-target");
+    });
+
+    test("broadcast categorizes a visible submit input as an unsuitable autofill target", async () => {
+        clearBody();
+        makeInput({ type: "submit", name: "submit" });
+        const port = mock.chrome.runtime.connect({ name: "broadcast" });
+        const errPromise = nextMessage(port, "error", 3000);
+        await settleAsync();
+
+        const msg = await errPromise;
+        assert.strictEqual(msg.error, "The best-match autofill candidate was unsuitable: Invalid input type: submit");
+        assert.strictEqual(msg.category, "autofill-target");
     });
 
     test("broadcast error on a dead port is stashed on the document", async () => {
@@ -1013,6 +1026,7 @@ describe("Integration script", { concurrency: false }, () => {
         await settleAsync();
 
         assert.strictEqual(document._parcelError, "Cannot find a suitable autofill target.");
+        assert.strictEqual(document._parcelErrorCategory, "autofill-target");
         assert.ok(
             stashReports.some((r) => r.stashed === true),
             "the stash presence must be reported so the worker can badge the tab",
@@ -1020,6 +1034,7 @@ describe("Integration script", { concurrency: false }, () => {
 
         // clean up for the tests that follow — only this test asserts on the leftover stash
         delete document._parcelError;
+        delete document._parcelErrorCategory;
     });
 
     test("undeliverable popup error in a non-top frame is relayed to the worker instead of stashed", async () => {
@@ -1070,6 +1085,7 @@ describe("Integration script", { concurrency: false }, () => {
             "the relayed error must be the popup error",
         );
         assert.ok(!("stashed" in relays[0]), "a relayed error must not carry a presence field");
+        assert.strictEqual(relays[0].category, "autofill-target");
         delete document._parcelError;
     });
 

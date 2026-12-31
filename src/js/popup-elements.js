@@ -238,13 +238,32 @@ export async function definePopupElements(newDeps) {
      */
     class ParcelDetail extends HTMLElement {
         static observedAttributes = ["data-path", "data-plaintext"];
+        static #bodyDimensions = null;
         #plaintext;
         #root;
+        #renderGeneration = 0;
+        #appliedDimensions = false;
 
         constructor() {
             super();
             this.#root = this.attachShadow({ mode: "open" });
             this.#root.appendChild(document.getElementById("parcel-detail-template").content.cloneNode(true));
+        }
+
+        /**
+         * Invalidate pending renders and restore body dimensions owned by this detail.
+         * @since 1.0.9
+         * @returns {void}
+         */
+        disconnectedCallback() {
+            this.#renderGeneration += 1;
+            if (!this.#appliedDimensions) return;
+            this.#appliedDimensions = false;
+            if (ParcelDetail.#bodyDimensions?.owner !== this) return;
+            document.body.style.minHeight = ParcelDetail.#bodyDimensions.minHeight;
+            document.body.style.minWidth = ParcelDetail.#bodyDimensions.minWidth;
+            ParcelDetail.#bodyDimensions = null;
+            deps.notifyResized();
         }
 
         /**
@@ -254,14 +273,17 @@ export async function definePopupElements(newDeps) {
          * @returns {Promise<void>}
          */
         async setPlaintext(plaintext) {
+            const generation = ++this.#renderGeneration;
             this.#plaintext = plaintext;
             const config = await this.#plaintext.getConfig();
+            if (generation !== this.#renderGeneration || !this.isConnected) return;
             const targets = config.targets.concat(config.additionalTargets || []);
 
             const hoisted = [];
             for (const target of targets) {
                 if (!target.hoist) continue;
                 const value = await this.#plaintext.getValue(target.name);
+                if (generation !== this.#renderGeneration || !this.isConnected) return;
                 if (value === null) continue;
                 hoisted.push({ target, value, chain: Helpers.fallbackChain(targets, target.name) });
             }
@@ -287,6 +309,16 @@ export async function definePopupElements(newDeps) {
             this.#root.appendChild(elPlaintext);
 
             await new Promise((resolve) => requestAnimationFrame(resolve));
+            if (generation !== this.#renderGeneration || !this.isConnected) return;
+            if (!ParcelDetail.#bodyDimensions) {
+                ParcelDetail.#bodyDimensions = {
+                    owner: this,
+                    minHeight: document.body.style.minHeight,
+                    minWidth: document.body.style.minWidth,
+                };
+            }
+            ParcelDetail.#bodyDimensions.owner = this;
+            this.#appliedDimensions = true;
             document.body.style.minHeight = this.scrollHeight + "px";
             document.body.style.minWidth = `min(500px, ${this.scrollWidth}px)`;
             deps.notifyResized();

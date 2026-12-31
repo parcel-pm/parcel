@@ -102,6 +102,8 @@ let dom, document, window, mock, portReceivers, portCallers;
 let readyAcknowledgements = 0;
 let fillsReceived = 0;
 let fillAcksSuppressed = false;
+let tabPortConnections = 0;
+let toolbarResizeMessages = 0;
 
 const popupHtml = `<!doctype html>
 <html lang="en">
@@ -239,6 +241,7 @@ before(async () => {
     // Intercept chrome.tabs.connect so tests can message the popup's tabPort
     const origTabsConnect = chrome.tabs.connect.bind(chrome.tabs);
     chrome.tabs.connect = function (tabId, info = {}) {
+        tabPortConnections += 1;
         const caller = origTabsConnect(tabId, info);
         tabPortReceivers[info.name || ""] = caller; // caller is the side the popup owns
         portCallers[info.name || ""] = caller;
@@ -248,6 +251,7 @@ before(async () => {
         if (pair) {
             portReceivers[info.name || ""] = pair;
             pair.onMessage.addListener((msg) => {
+                if (msg?.action === "resize") toolbarResizeMessages += 1;
                 if (msg?.action === "ready") {
                     readyAcknowledgements += 1;
                     pair.postMessage({ action: "origin", origin: "https://example.com" });
@@ -475,6 +479,198 @@ describe("Popup script", { concurrency: false }, () => {
     // -----------------------------------------------------------------------
     // detail view
     // -----------------------------------------------------------------------
+
+    test("disconnected toolbar details render and copy without page resize or reconnection", async () => {
+        const popupReceiver = portReceivers["popup"];
+        const tabPortReceiver = portReceivers["broadcast"];
+        tabPortReceiver.postMessage({ action: "error", error: "No autofill target found" });
+        tabPortReceiver.disconnect();
+        await settleAsync();
+
+        const connectionsBeforeDetail = tabPortConnections;
+        const resizesBeforeDetail = toolbarResizeMessages;
+        popupReceiver.postMessage({
+            action: "plaintext",
+            intent: "detail",
+            plaintext: "user: alice\npassword: secret123\n",
+        });
+        await settleAsync();
+        await settleAsync();
+
+        const detail = document.querySelector("parcel-detail");
+        assert.ok(detail, "detail renders after the page port is rejected");
+        const password = [...detail.shadowRoot.querySelectorAll("parcel-plaintext-line")].find((line) =>
+            line.shadowRoot.querySelector(".line").textContent.includes("secret123"),
+        );
+        assert.ok(password, "decrypted password is present in the detail");
+        assert.strictEqual(tabPortConnections, connectionsBeforeDetail, "detail rendering does not reconnect the page port");
+        assert.strictEqual(toolbarResizeMessages, resizesBeforeDetail, "detail rendering sends no toolbar resize report");
+
+        const clipboardPromise = nextMessage(popupReceiver, "clipboard", 3000);
+        password.shadowRoot.querySelector(".copy").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+        const clipboard = await clipboardPromise;
+        assert.strictEqual(clipboard.value, "secret123", "manual copy uses the background clipboard path");
+        assert.strictEqual(tabPortConnections, connectionsBeforeDetail, "manual copy does not require a page connection");
+        popupReceiver.postMessage({ action: "clipboard-result", ok: true, requestId: clipboard.requestId });
+        await settleAsync();
+
+        // Restore a healthy shared page port for the remaining tests.
+        popupReceiver.postMessage({ action: "plaintext", intent: "fill", plaintext: "user: alice" });
+        await settleAsync();
+    });
+
+    test("only autofill-target errors preserve an open detail and modal shade", async () => {
+        const popupReceiver = portReceivers["popup"];
+        popupReceiver.postMessage({ action: "plaintext", intent: "detail", plaintext: "user: alice\npassword: secret123" });
+        await settleAsync();
+        await settleAsync();
+        const detail = document.querySelector("parcel-detail");
+        const shade = document.getElementById("modal-shade");
+        shade.classList.remove("hidden");
+        assert.ok(detail);
+        assert.ok(!shade.classList.contains("hidden"));
+
+        popupReceiver.postMessage({ action: "error", error: "No autofill target found", category: "autofill-target" });
+        await settleAsync();
+        assert.strictEqual(document.querySelector("parcel-detail"), detail, "categorized error leaves the detail open");
+        assert.ok(!shade.classList.contains("hidden"), "categorized error leaves the modal shade visible");
+        assert.ok(document.querySelector("p.error.error-category-autofill-target"), "categorized error banner remains available");
+        assert.strictEqual(document.getElementById("status-text").textContent, "Error");
+
+        popupReceiver.postMessage({ action: "error", error: "Unrelated failure" });
+        await settleAsync();
+        assert.ok(!document.querySelector("parcel-detail"), "unrelated error still closes the detail");
+        assert.ok(shade.classList.contains("hidden"), "unrelated error still hides the modal shade");
+    });
+
+    test("detail dimensions are restored on close and reapplied on reopen", async () => {
+        const previousMinHeight = document.body.style.minHeight;
+        const previousMinWidth = document.body.style.minWidth;
+        document.querySelectorAll("parcel-detail").forEach((el) => el.remove());
+        document.body.style.minHeight = "11px";
+        document.body.style.minWidth = "22px";
+        const plaintext = {
+            getConfig: async () => ({ targets: [] }),
+            getPlaintext: () => "user: alice",
+        };
+        const renderDetail = async (height, width) => {
+            const detail = document.createElement("parcel-detail");
+            Object.defineProperties(detail, {
+                scrollHeight: { value: height },
+                scrollWidth: { value: width },
+            });
+            document.body.appendChild(detail);
+            await detail.setPlaintext(plaintext);
+            return detail;
+        };
+
+        const first = await renderDetail(100, 120);
+        assert.strictEqual(document.body.style.minHeight, "100px");
+        assert.strictEqual(document.body.style.minWidth, "calc(120px)");
+        first.remove();
+        assert.strictEqual(document.body.style.minHeight, "11px");
+        assert.strictEqual(document.body.style.minWidth, "22px");
+
+        const second = await renderDetail(200, 240);
+        assert.strictEqual(document.body.style.minHeight, "200px");
+        assert.strictEqual(document.body.style.minWidth, "calc(240px)");
+        second.remove();
+        assert.strictEqual(document.body.style.minHeight, "11px");
+        assert.strictEqual(document.body.style.minWidth, "22px");
+        document.body.style.minHeight = previousMinHeight;
+        document.body.style.minWidth = previousMinWidth;
+    });
+
+    test("removing a detail during config, value, or animation-frame waits prevents sizing", async () => {
+        const previousMinHeight = document.body.style.minHeight;
+        const previousMinWidth = document.body.style.minWidth;
+        for (const stage of ["config", "value", "animation-frame"]) {
+            document.querySelectorAll("parcel-detail").forEach((el) => el.remove());
+            document.body.style.minHeight = "13px";
+            document.body.style.minWidth = "26px";
+            const resizesBefore = toolbarResizeMessages;
+            let release;
+            const gate = new Promise((resolve) => {
+                release = resolve;
+            });
+            const config = { targets: [{ name: "login", hoist: true }], additionalTargets: [] };
+            const plaintext = {
+                getConfig: () => (stage === "config" ? gate : Promise.resolve(config)),
+                getValue: () => (stage === "value" ? gate : Promise.resolve(null)),
+                getPlaintext: () => "user: alice",
+            };
+            const originalRAF = globalThis.requestAnimationFrame;
+            if (stage === "animation-frame") globalThis.requestAnimationFrame = (fn) => (release = fn);
+            const detail = document.createElement("parcel-detail");
+            document.body.appendChild(detail);
+            const rendering = detail.setPlaintext(plaintext);
+            await settleAsync();
+            detail.remove();
+
+            if (stage === "config") release(config);
+            else if (stage === "value") release(null);
+            else release();
+            await rendering;
+            globalThis.requestAnimationFrame = originalRAF;
+
+            assert.strictEqual(document.body.style.minHeight, "13px", `${stage} removal restores minHeight`);
+            assert.strictEqual(document.body.style.minWidth, "26px", `${stage} removal restores minWidth`);
+            assert.strictEqual(toolbarResizeMessages, resizesBefore, `${stage} removal sends no toolbar resize`);
+        }
+        document.body.style.minHeight = previousMinHeight;
+        document.body.style.minWidth = previousMinWidth;
+    });
+
+    test("a stale detail render cannot resize or notify after a newer detail applies", async () => {
+        const previousMinHeight = document.body.style.minHeight;
+        const previousMinWidth = document.body.style.minWidth;
+        document.querySelectorAll("parcel-detail").forEach((el) => el.remove());
+        document.body.style.minHeight = "17px";
+        document.body.style.minWidth = "34px";
+        const resizesBefore = toolbarResizeMessages;
+        const originalRAF = globalThis.requestAnimationFrame;
+        const frames = [];
+        globalThis.requestAnimationFrame = (fn) => frames.push(fn);
+        const plaintext = {
+            getConfig: async () => ({ targets: [] }),
+            getPlaintext: () => "user: alice",
+        };
+        const makeDetail = (height, width) => {
+            const detail = document.createElement("parcel-detail");
+            Object.defineProperties(detail, {
+                scrollHeight: { value: height },
+                scrollWidth: { value: width },
+            });
+            return detail;
+        };
+
+        const oldDetail = makeDetail(100, 120);
+        document.body.appendChild(oldDetail);
+        const oldRendering = oldDetail.setPlaintext(plaintext);
+        await settleAsync();
+        oldDetail.remove();
+        const newDetail = makeDetail(200, 240);
+        document.body.appendChild(newDetail);
+        const newRendering = newDetail.setPlaintext(plaintext);
+        await settleAsync();
+        assert.strictEqual(frames.length, 2);
+
+        frames[1]();
+        await newRendering;
+        frames[0]();
+        await oldRendering;
+        globalThis.requestAnimationFrame = originalRAF;
+        assert.strictEqual(document.body.style.minHeight, "200px");
+        assert.strictEqual(document.body.style.minWidth, "calc(240px)");
+        assert.strictEqual(toolbarResizeMessages, resizesBefore, "stale and current toolbar renders send no page resize");
+
+        newDetail.remove();
+        assert.strictEqual(document.body.style.minHeight, "17px");
+        assert.strictEqual(document.body.style.minWidth, "34px");
+        assert.strictEqual(toolbarResizeMessages, resizesBefore, "toolbar disconnect cleanup sends no page resize");
+        document.body.style.minHeight = previousMinHeight;
+        document.body.style.minWidth = previousMinWidth;
+    });
 
     test("detail view renders parcel-detail with hoisted values", async () => {
         const popupReceiver = portReceivers["popup"];
