@@ -1170,7 +1170,7 @@
                     }
                 }
                 if (!el) {
-                    maybePost(port, { action: "error", error: "Cannot find a suitable autofill target." });
+                    maybePost(port, { action: "error", error: "Cannot find a suitable autofill target.", category: "autofill-target" });
                     port.disconnect();
                     return;
                 }
@@ -1195,7 +1195,11 @@
         try {
             await getTargetInfo(el);
         } catch (err) {
-            maybePost(port, { action: "error", error: `The best-match autofill candidate was unsuitable: ${err.message}` });
+            maybePost(port, {
+                action: "error",
+                error: `The best-match autofill candidate was unsuitable: ${err.message}`,
+                category: "autofill-target",
+            });
             port.disconnect();
             return;
         }

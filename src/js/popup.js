@@ -444,9 +444,9 @@
     await definePopupElements({
         copyValue,
         fillValue,
-        // window-mode popups have no host page to resize their frame
+        // only inline/context popups have a host page frame to resize
         notifyResized: () => {
-            if (!isWindowMode) reportPopupSize();
+            if (isInlinePopup) reportPopupSize();
         },
     });
 
@@ -824,8 +824,10 @@
         if (isCurrentHostInit) p.classList.add("error-priority-host-init");
         p.textContent = message;
         document.body.insertAdjacentElement("afterbegin", p);
-        document.querySelectorAll("parcel-detail").forEach((el) => el.remove());
-        document.getElementById("modal-shade").classList.add("hidden");
+        if (!["autofill-target", "page-unavailable"].includes(category)) {
+            document.querySelectorAll("parcel-detail").forEach((el) => el.remove());
+            document.getElementById("modal-shade").classList.add("hidden");
+        }
         p.scrollIntoView({ behavior: "instant", block: "nearest" });
         if (!isCurrentHostInit) {
             p._errorTimer = setTimeout(() => {
@@ -1261,6 +1263,7 @@
     } else {
         showError(
             "The page has not responded yet - it may still be loading. Your fill may still work when you trigger it; otherwise close this popup and reload the page.",
+            "page-unavailable",
         );
     }
 })();

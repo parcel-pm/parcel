@@ -186,6 +186,36 @@ describe("Context popup", { concurrency: false }, () => {
         assert.strictEqual(msg.action, "focus-target");
     });
 
+    test("detail rendering reports its size to the host page", async () => {
+        const resizePromise = nextMessage(tabPortReceiver, "resize", 3000);
+        await sendDetail("user: alice\nsecret: hunter2");
+        const resize = await resizePromise;
+        assert.strictEqual(resize.action, "resize");
+        assert.ok(Number.isFinite(resize.width) && Number.isFinite(resize.height));
+    });
+
+    test("removing a detail restores dimensions and reports the smaller popup", async () => {
+        document.querySelectorAll("parcel-detail").forEach((el) => el.remove());
+        await settleAsync();
+        const previousMinHeight = document.body.style.minHeight;
+        const previousMinWidth = document.body.style.minWidth;
+        document.body.style.minHeight = "19px";
+        document.body.style.minWidth = "38px";
+        const initialResize = nextMessage(tabPortReceiver, "resize", 3000);
+        await sendDetail("user: alice\nsecret: hunter2");
+        await initialResize;
+        const detail = document.querySelector("parcel-detail");
+        assert.ok(detail);
+
+        const closedResize = nextMessage(tabPortReceiver, "resize", 3000);
+        detail.remove();
+        await closedResize;
+        assert.strictEqual(document.body.style.minHeight, "19px");
+        assert.strictEqual(document.body.style.minWidth, "38px");
+        document.body.style.minHeight = previousMinHeight;
+        document.body.style.minWidth = previousMinWidth;
+    });
+
     test("typing a line number fills the matching plaintext line value", async () => {
         await sendDetail("user: alice\nsecret: hunter2\nurl: https://example.com");
 
