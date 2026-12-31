@@ -86,6 +86,16 @@ async function loadScenario(features, configOverrides = {}) {
             return this.style.display !== "none" && this.style.display !== "hidden";
         };
     }
+    if (!window.HTMLDialogElement.prototype.showModal) {
+        window.HTMLDialogElement.prototype.showModal = function () {
+            this.open = true;
+        };
+        window.HTMLDialogElement.prototype.close = function () {
+            if (!this.open) return;
+            this.open = false;
+            this.dispatchEvent(new window.Event("close"));
+        };
+    }
     if (!window.crypto.randomUUID) {
         window.crypto.randomUUID = () => "test-uuid-" + Math.random().toString(36).slice(2);
     }

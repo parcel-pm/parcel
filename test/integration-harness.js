@@ -126,6 +126,10 @@ export function makeValidConfig(overrides = {}) {
  * @returns {void}
  */
 export function clearBody() {
+    document.querySelectorAll(".parcel-dialog").forEach((el) => {
+        if (el.open) el.close();
+        el.remove();
+    });
     document.body.innerHTML = "";
     document.querySelectorAll(".parcel-popup").forEach((el) => el.remove());
 }
@@ -166,7 +170,7 @@ export async function click(el) {
  *   trackedTimers, and the mutable liveFrameId scalar.
  */
 export async function setupIntegration() {
-    const ctx = { trackedTimers: [], stashReports: [], liveFrameId: 0, initStashReports: [] };
+    const ctx = { trackedTimers: [], stashReports: [], liveFrameId: 0, initStashReports: [], modalDialogs: [] };
 
     // Wrap setInterval to track handles created by integration.js, so they
     // can be cleaned up after tests and don't keep the process alive. The
@@ -194,6 +198,17 @@ export async function setupIntegration() {
     if (!window.Element.prototype.checkVisibility) {
         window.Element.prototype.checkVisibility = function () {
             return this.style.display !== "none" && this.style.display !== "hidden";
+        };
+    }
+    if (!window.HTMLDialogElement.prototype.showModal) {
+        window.HTMLDialogElement.prototype.showModal = function () {
+            this.open = true;
+            ctx.modalDialogs.push(this);
+        };
+        window.HTMLDialogElement.prototype.close = function () {
+            if (!this.open) return;
+            this.open = false;
+            this.dispatchEvent(new window.Event("close"));
         };
     }
     if (!window.crypto.randomUUID) {

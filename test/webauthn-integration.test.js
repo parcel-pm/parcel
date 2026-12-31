@@ -554,6 +554,7 @@ describe("WebAuthn/passkey bridge", { concurrency: false }, () => {
             await settleAsync();
             const container = document.querySelector(".parcel-popup.mode-passkey");
             assert.ok(container, "passkey popup should render in a mode-passkey container");
+            assert.strictEqual(container.tagName, "DIV", "passkey scrim must not use a dialog wrapper");
             assert.strictEqual(container.style.position, "fixed", "passkey container should be a fullscreen scrim");
             assert.ok(container.style.backgroundColor, "passkey scrim should dim the page");
             const contextPromise = nextMessage(popup, "passkey-context", 3000);
