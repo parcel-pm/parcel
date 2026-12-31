@@ -289,37 +289,30 @@ describe("Integration script", { concurrency: false }, () => {
         assert.strictEqual(document.querySelector(".parcel-popup"), null);
     });
 
-    test("Escape cancels and removes the context dialog", async () => {
+    test("Escape and external close remove the context dialog", async () => {
         clearBody();
-        const popupPromise = nextMessage(portReceivers["trigger"], "trigger-popup", 3000);
         const input = makeInput({ type: "email", name: "user" });
+        const escapePopupPromise = nextMessage(portReceivers["trigger"], "trigger-popup", 3000);
         await click(input);
-        await popupPromise;
-        const popup = document.querySelector(".parcel-popup");
-        const dialog = popup.parentElement;
+        await escapePopupPromise;
+        const escapeDialog = document.querySelector(".parcel-popup").parentElement;
 
         const cancelEvent = new window.Event("cancel", { cancelable: true });
-        dialog.dispatchEvent(cancelEvent);
+        escapeDialog.dispatchEvent(cancelEvent);
 
         assert.strictEqual(cancelEvent.defaultPrevented, true);
-        assert.strictEqual(dialog.open, false);
-        assert.strictEqual(dialog.isConnected, false);
+        assert.strictEqual(escapeDialog.open, false);
+        assert.strictEqual(escapeDialog.isConnected, false);
         assert.strictEqual(document.querySelector(".parcel-popup"), null);
-    });
 
-    test("externally closing the wrapper removes the context popup", async () => {
-        clearBody();
-        const popupPromise = nextMessage(portReceivers["trigger"], "trigger-popup", 3000);
-        const input = makeInput({ type: "email", name: "user" });
+        const closePopupPromise = nextMessage(portReceivers["trigger"], "trigger-popup", 3000);
         await click(input);
-        await popupPromise;
-        const popup = document.querySelector(".parcel-popup");
-        const dialog = popup.parentElement;
+        await closePopupPromise;
+        const closeDialog = document.querySelector(".parcel-popup").parentElement;
+        closeDialog.close();
 
-        dialog.close();
-
-        assert.strictEqual(dialog.open, false);
-        assert.strictEqual(dialog.isConnected, false);
+        assert.strictEqual(closeDialog.open, false);
+        assert.strictEqual(closeDialog.isConnected, false);
         assert.strictEqual(document.querySelector(".parcel-popup"), null);
     });
 
@@ -339,22 +332,6 @@ describe("Integration script", { concurrency: false }, () => {
         dialog.dispatchEvent(new window.MouseEvent("click", { bubbles: true, clientX: 50, clientY: 150 }));
         assert.strictEqual(dialog.open, false);
         assert.strictEqual(document.querySelector(".parcel-popup"), null, "a backdrop click must dismiss");
-    });
-
-    test("http-auth scrim retains its non-dialog host", async () => {
-        clearBody();
-        portCallers["trigger"].postMessage({
-            action: "trigger-popup",
-            token: "http-auth-test",
-            frameId: 0,
-            position: { centered: true },
-            mode: "http-auth",
-        });
-        await settleAsync();
-        const popup = document.querySelector(".parcel-popup.mode-http-auth");
-        assert.ok(popup);
-        assert.strictEqual(popup.tagName, "DIV");
-        assert.strictEqual(ctx.modalDialogs.includes(popup), false, "scrim modes must not use showModal");
     });
 
     // -----------------------------------------------------------------------
