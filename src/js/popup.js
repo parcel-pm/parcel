@@ -824,7 +824,7 @@
         if (isCurrentHostInit) p.classList.add("error-priority-host-init");
         p.textContent = message;
         document.body.insertAdjacentElement("afterbegin", p);
-        if (category !== "autofill-target") {
+        if (!["autofill-target", "page-unavailable"].includes(category)) {
             document.querySelectorAll("parcel-detail").forEach((el) => el.remove());
             document.getElementById("modal-shade").classList.add("hidden");
         }
@@ -1263,6 +1263,7 @@
     } else {
         showError(
             "The page has not responded yet - it may still be loading. Your fill may still work when you trigger it; otherwise close this popup and reload the page.",
+            "page-unavailable",
         );
     }
 })();

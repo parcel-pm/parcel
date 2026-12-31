@@ -1386,7 +1386,7 @@ describe("Popup script", { concurrency: false }, () => {
         }
     });
 
-    test("missing ready acknowledgements show a contact error", async () => {
+    test("missing ready acknowledgements preserve an open detail and show a page-unavailable error", async () => {
         document.querySelectorAll("p.error").forEach((el) => el.remove());
         const noAckDom = new JSDOM(document.documentElement.outerHTML, { url: "http://localhost/", pretendToBeVisual: true });
         globalThis.window = noAckDom.window;
@@ -1404,8 +1404,10 @@ describe("Popup script", { concurrency: false }, () => {
         noAckMock.installChrome();
         noAckMock.installBrowserPolyfills();
         noAckMock.setCurrentTab({ id: 42, url: "https://example.com/login", cookieStoreId: undefined });
+        let noAckPopupReceiver;
         chrome.runtime.onConnect.addListener((receiver) => {
             if (receiver.name !== "popup") return;
+            noAckPopupReceiver = receiver;
             receiver.onMessage.addListener((msg) => {
                 if (msg?.action === "config") receiver.postMessage({ action: "config", config: makeValidConfig() });
                 else if (msg?.action === "scope")
@@ -1413,9 +1415,34 @@ describe("Popup script", { concurrency: false }, () => {
             });
         });
 
-        await import("../src/js/popup.js?no-ready-ack");
-        await new Promise((resolve) => setTimeout(resolve, 1900));
-        assert.match(globalThis.document.querySelector("p.error")?.textContent || "", /has not responded yet/i);
+        const importing = import("../src/js/popup.js?no-ready-ack");
+        const deadline = Date.now() + 1000;
+        while (!noAckPopupReceiver && Date.now() < deadline) {
+            await settleAsync();
+        }
+        assert.ok(noAckPopupReceiver, "popup background port opened before readiness retries finished");
+        noAckPopupReceiver.postMessage({ action: "plaintext", intent: "detail", plaintext: "user: alice\npassword: secret123" });
+        await settleAsync();
+        await settleAsync();
+        const detail = globalThis.document.querySelector("parcel-detail");
+        const shade = globalThis.document.getElementById("modal-shade");
+        shade.classList.remove("hidden");
+        assert.ok(detail, "detail opened before readiness timeout");
+
+        await importing;
+        const readinessDeadline = Date.now() + 3000;
+        let banner;
+        while (Date.now() < readinessDeadline) {
+            banner = globalThis.document.querySelector("p.error.error-category-page-unavailable");
+            if (banner) break;
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        assert.match(banner?.textContent || "", /has not responded yet/i);
+        assert.strictEqual(globalThis.document.querySelector("parcel-detail"), detail, "readiness timeout preserves the detail");
+        assert.ok(!shade.classList.contains("hidden"), "readiness timeout preserves the modal shade");
+        detail.remove();
+        shade.classList.add("hidden");
+        await settleAsync();
     });
 
     test("startup host-init errors survive repeated tab and ready failures", async () => {
